@@ -41,9 +41,9 @@ To pause, open the [workflow in Actions](https://github.com/Ellesonntseare/pc-re
 
 ## Successful-login screenshots
 
-After a verified login, the workflow saves a PNG screenshot as a GitHub Actions artifact named `TalentLMS-login-screenshot-<run>-<attempt>`. Open the successful workflow run, scroll to **Artifacts**, and download the ZIP to see `login-success.png`. The daily report also links to the run's artifacts.
+After a verified login and confirmation of **View → In progress**, the workflow saves a PNG screenshot as a GitHub Actions artifact named `TalentLMS-login-screenshot-<run>-<attempt>`. Open the successful workflow run, scroll to **Artifacts**, and download the ZIP to see `login-success.png`. The daily report also links to the run's artifacts.
 
-Screenshots are retained for **1 day**. Only the native account-navigation header is captured, with the profile menu masked. Course cards, announcements and the rest of the page are excluded. Repository readers can download artifacts while available. Reports provide a download link only after the artifact upload succeeds; capture and upload failures are reported separately. Credentials, cookies and screenshots are never committed to source. Failed and skipped logins do not produce a success screenshot.
+Screenshots are retained for **1 day**. The screenshot shows the full visible dashboard at 1280 × 800, including the learner name and visible course progress. Repository readers can download artifacts while available. Reports provide a download link only after the artifact upload succeeds; capture and upload failures are reported separately. Credentials, cookies and screenshots are never committed to source. Failed and skipped logins do not produce a success screenshot.
 
 ## Repeatable browser environment
 
@@ -51,4 +51,4 @@ The cloud workflow uses Ubuntu 24.04 and Playwright 1.65.3, matching the tested 
 
 ## After sign-in
 
-After verifying the session and saving the masked navigation screenshot, the automation opens **View**, selects **In progress**, closes and reopens the menu to confirm the selection persisted, then closes the menu. It stops on the filtered dashboard. The daily report records login verification and In progress selection separately. A filter failure makes the run fail while preserving any verified login screenshot.
+After verifying the session, the automation opens **View**, selects **In progress**, closes and reopens the menu to confirm the selection persisted, then closes the menu. It captures the screenshot on the filtered dashboard. The daily report records login verification and In progress selection separately. A filter failure makes the run fail without uploading a screenshot.

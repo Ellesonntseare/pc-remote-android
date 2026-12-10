@@ -1,8 +1,8 @@
 """Verify browser sign-in, then select the In progress dashboard view.
 
 Use only GitHub Actions Secrets for credentials. Never log credentials,
-session cookies or private course information. A verified page screenshot,
-with the profile masked, is saved only as a short-lived workflow artifact.
+session cookies or private course information. After the dashboard filter is confirmed, the full browser viewport is saved
+as a short-lived workflow artifact.
 """
 from __future__ import annotations
 
@@ -145,13 +145,7 @@ def save_login_screenshot(page) -> bool:
     try:
         if not page_account_verified(page):
             return False
-        # Screenshot only the native account navigation. This public repository
-        # must never receive course cards, announcements or the learner's name.
-        page.locator('#main-header').screenshot(
-            path=str(SCREENSHOT), animations='disabled',
-            mask=[page.locator('[data-testid="profile-menu"], #profile-menu')],
-            mask_color='#30343b', timeout=15000,
-        )
+        page.screenshot(path=str(SCREENSHOT), animations='disabled', timeout=15000)
         return True
     except Exception:
         # A screenshot failure must not turn a proven login into a login failure.
@@ -232,7 +226,7 @@ def select_in_progress(page):
 
 
 def finish_login(page) -> dict:
-    outcome = dict(login_verified=True, screenshot_saved=save_login_screenshot(page),
+    outcome = dict(login_verified=True, screenshot_saved=False,
                    in_progress_selected=False)
     try:
         select_in_progress(page)
@@ -243,6 +237,8 @@ def finish_login(page) -> dict:
     except Exception:
         # Playwright errors can include private page content.
         outcome.update(status='FILTER_NOT_CONFIRMED', reason='The In progress filter could not be confirmed.')
+    if outcome['in_progress_selected']:
+        outcome['screenshot_saved'] = save_login_screenshot(page)
     return outcome
 
 

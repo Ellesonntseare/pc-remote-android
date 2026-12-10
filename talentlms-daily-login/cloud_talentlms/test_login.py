@@ -182,8 +182,8 @@ class LoginBrowserTests(BrowserTestCase):
         self.assertTrue(result['in_progress_selected'])
         self.assertEqual(submissions, [credentials])
         self.assertEqual(events, [
-            'submit', 'dashboard', 'dashboard', 'profile', 'screenshot', 'open filters',
-            'click option label', 'select In progress', 'close filters', 'open filters', 'close filters',
+            'submit', 'dashboard', 'dashboard', 'profile', 'open filters',
+            'click option label', 'select In progress', 'close filters', 'open filters', 'close filters', 'screenshot',
         ])
         self.assertEqual(self.external_requests, [])
 
@@ -273,7 +273,7 @@ class LoginBrowserTests(BrowserTestCase):
         flags = json.loads(detail.split('Diagnostic flags: ', 1)[1])
         self.assertTrue(all(isinstance(value, bool) for value in flags.values()))
 
-    def test_verified_screenshot_crops_header_and_masks_profile(self):
+    def test_verified_screenshot_captures_full_viewport(self):
         self.open_training()
         self.assertTrue(login.verify_after_reload(self.page))
         with tempfile.TemporaryDirectory() as folder:
@@ -282,21 +282,10 @@ class LoginBrowserTests(BrowserTestCase):
                 self.assertTrue(login.save_login_screenshot(self.page))
                 before = output.read_bytes()
                 self.assertTrue(before.startswith(b'\x89PNG\r\n\x1a\n'))
-                self.assertEqual(struct.unpack('>II', before[16:24]), (600, 60))
-                # Alter both private regions. A crop including the message or
-                # exposing the profile name or color would produce different pixels.
-                self.page.locator('main').evaluate("""e => {
-                    e.style.background = 'cyan';
-                    e.textContent = 'Another private account message';
-                }""")
-                self.page.locator('#profile-menu').evaluate("""e => {
-                    e.style.background = 'lime';
-                    e.textContent = 'Private Learner Name';
-                }""")
-                self.assertTrue(login.save_login_screenshot(self.page))
-                self.assertEqual(output.read_bytes(), before)
-                # Prove the visible authenticated navigation is really captured.
-                self.page.locator('#main-header').evaluate("e => e.style.background = 'orange'")
+                viewport = self.page.viewport_size
+                self.assertEqual(struct.unpack('>II', before[16:24]),
+                                 (viewport['width'], viewport['height']))
+                self.page.locator('main').evaluate("e => e.style.background = 'cyan'")
                 self.assertTrue(login.save_login_screenshot(self.page))
                 self.assertNotEqual(output.read_bytes(), before)
 
