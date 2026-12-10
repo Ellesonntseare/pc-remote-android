@@ -15,6 +15,27 @@ class DashboardFilterTests(BrowserTestCase):
         self.screenshot = self.enterContext(patch.object(login, 'save_login_screenshot', return_value=True))
         self.enterContext(patch.object(login, 'FILTER_UI_TIMEOUT', 1500))
 
+    def test_visible_label_covers_native_radio_and_selects_filter_once(self):
+        self.page.goto(login.DASHBOARD)
+        view = self.page.get_by_role('button', name='View', exact=True)
+        view.click()
+        covered_by_label = self.page.locator('#open').evaluate("""radio => {
+            const r = radio.getBoundingClientRect();
+            return getComputedStyle(radio).opacity === '0' &&
+                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+                  === document.querySelector('label[for=open]');
+        }""")
+        self.assertTrue(covered_by_label)
+        view.click()
+        result = login.finish_login(self.page)
+        self.assertEqual(result['status'], 'SUCCESS')
+        self.assertTrue(self.page.locator('#open').is_checked())
+        self.assertTrue(self.page.locator('#options').is_hidden())
+        events = self.page.evaluate('fixtureEvents')
+        self.assertEqual(events.count('click option label'), 1)
+        self.assertEqual(events.count('select In progress'), 1)
+        self.assertNotIn('course interaction', events)
+
     def test_filter_already_selected_remains_checked_and_menu_closes(self):
         self.page.goto(login.DASHBOARD)
         self.page.locator('#open').evaluate('radio => radio.checked = true')

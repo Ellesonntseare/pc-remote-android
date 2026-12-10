@@ -16,10 +16,16 @@ import login
 TEST_TOKEN = 'synthetic-test-token'
 
 DASHBOARD_FILTER = """
+    <style>
+      #open {width:13px;height:13px;margin:0;opacity:0}
+      label[for=open] {position:relative;display:inline-block}
+      label[for=open]::before {content:'';position:absolute;left:-12px;top:0;
+                               width:20px;height:20px;background:gray}
+    </style>
     <button id="view">View</button>
     <fieldset id="options" hidden>
       <label><input name="status" type="radio" checked>All</label>
-      <label><input name="status" id="open" type="radio">In progress</label>
+      <input name="status" id="open" type="radio"><label for="open">In progress</label>
     </fieldset>
     <button>Start course</button><button>Resume course</button>
     <script>
@@ -34,6 +40,7 @@ DASHBOARD_FILTER = """
         record(options.hidden ? 'close filters' : 'open filters');
       };
       document.querySelector('#open').onchange = () => record('select In progress');
+      document.querySelector('label[for=open]').onclick = () => record('click option label');
       document.addEventListener('click', event => {
         if (event.target.matches('button') && event.target.textContent.endsWith('course'))
           record('course interaction');
@@ -176,7 +183,7 @@ class LoginBrowserTests(BrowserTestCase):
         self.assertEqual(submissions, [credentials])
         self.assertEqual(events, [
             'submit', 'dashboard', 'dashboard', 'profile', 'screenshot', 'open filters',
-            'select In progress', 'close filters', 'open filters', 'close filters',
+            'click option label', 'select In progress', 'close filters', 'open filters', 'close filters',
         ])
         self.assertEqual(self.external_requests, [])
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 HOST = 'intersect-alfharon.talentlms.com'
 DASHBOARD = 'https://' + HOST + '/plus/dashboard'
@@ -159,26 +159,76 @@ def save_login_screenshot(page) -> bool:
         return False
 
 
+def filter_diagnostics(page) -> dict:
+    """Snapshot only state and counts of the expected dashboard controls."""
+    try:
+        if not safe_portal_url(page.url):
+            return {'on_portal': False}
+        view = page.get_by_role('button', name='View', exact=True)
+        option = page.get_by_role('radio', name='In progress', exact=True)
+        native = page.locator('input[type=radio][id="open"]')
+        return {
+            'at_dashboard': urlparse(page.url).path.rstrip('/') == '/plus/dashboard',
+            'view_matches': view.count(),
+            'view_visible': view.filter(visible=True).count(),
+            'view_aria_expanded': view.and_(page.locator('[aria-expanded="true"]')).count(),
+            'option_matches': option.count(),
+            'option_visible': option.filter(visible=True).count(),
+            'option_checked': page.get_by_role('radio', name='In progress', exact=True, checked=True).count(),
+            'native_option_count': native.count(),
+            'native_option_visible': native.filter(visible=True).count(),
+            'native_option_checked': native.and_(page.locator(':checked')).count(),
+            'option_label_visible': page.locator('label[for="open"]').filter(visible=True).count(),
+        }
+    except Exception:
+        return {'snapshot_available': False}
+
+
 def select_in_progress(page):
-    if page.url.rstrip('/') != DASHBOARD:
-        page.goto(DASHBOARD, wait_until='domcontentloaded', timeout=45000)
-    if not wait_until_verified(page) or page.url.rstrip('/') != DASHBOARD:
-        raise LoginError('DASHBOARD_UNAVAILABLE', 'The authenticated dashboard did not open.')
-    view = page.get_by_role('button', name='View', exact=True)
-    option = page.get_by_role('radio', name='In progress', exact=True)
-    view.click(timeout=FILTER_UI_TIMEOUT)
-    option.check(timeout=FILTER_UI_TIMEOUT)
-    if option.is_visible():
+    phase = 'dashboard_navigation'
+    try:
+        if page.url.rstrip('/') != DASHBOARD:
+            page.goto(DASHBOARD, wait_until='domcontentloaded', timeout=45000)
+        phase = 'dashboard_verification'
+        if not wait_until_verified(page) or page.url.rstrip('/') != DASHBOARD:
+            raise LoginError('DASHBOARD_UNAVAILABLE', 'The authenticated dashboard did not open.')
+        view = page.get_by_role('button', name='View', exact=True)
+        option = page.get_by_role('radio', name='In progress', exact=True).and_(
+            page.locator('input#open[type=radio]'))
+        phase = 'open_view'
         view.click(timeout=FILTER_UI_TIMEOUT)
-    option.wait_for(state='hidden', timeout=FILTER_UI_TIMEOUT)
-    # Reopen the menu and read the selection back without selecting it again.
-    view.click(timeout=FILTER_UI_TIMEOUT)
-    if not option.is_checked(timeout=FILTER_UI_TIMEOUT):
-        raise LoginError('FILTER_NOT_CONFIRMED', 'The In progress filter could not be confirmed.')
-    view.click(timeout=FILTER_UI_TIMEOUT)
-    option.wait_for(state='hidden', timeout=FILTER_UI_TIMEOUT)
-    if not safe_portal_url(page.url) or urlparse(page.url).path.rstrip('/') != '/plus/dashboard':
-        raise LoginError('DASHBOARD_UNAVAILABLE', 'The authenticated dashboard did not remain open.')
+        phase = 'read_initial_option'
+        if not option.is_checked(timeout=FILTER_UI_TIMEOUT):
+            # TalentLMS's styled label covers the transparent native radio.
+            phase = 'verify_option_label'
+            label = page.locator('label[for="open"]').filter(visible=True)
+            expect(label).to_have_text('In progress', timeout=FILTER_UI_TIMEOUT)
+            phase = 'click_option_label'
+            label.click(timeout=FILTER_UI_TIMEOUT)
+        phase = 'confirm_checked_option'
+        expect(option).to_be_checked(timeout=FILTER_UI_TIMEOUT)
+        phase = 'close_after_selection'
+        if option.is_visible():
+            view.click(timeout=FILTER_UI_TIMEOUT)
+        phase = 'confirm_first_close'
+        option.wait_for(state='hidden', timeout=FILTER_UI_TIMEOUT)
+        # Reopen the menu and read the selection back without selecting it again.
+        phase = 'reopen_view'
+        view.click(timeout=FILTER_UI_TIMEOUT)
+        phase = 'read_checked_option'
+        expect(option).to_be_checked(timeout=FILTER_UI_TIMEOUT)
+        phase = 'close_after_verification'
+        view.click(timeout=FILTER_UI_TIMEOUT)
+        phase = 'confirm_final_close'
+        option.wait_for(state='hidden', timeout=FILTER_UI_TIMEOUT)
+        phase = 'verify_final_dashboard'
+        if not safe_portal_url(page.url) or urlparse(page.url).path.rstrip('/') != '/plus/dashboard':
+            raise LoginError('DASHBOARD_UNAVAILABLE', 'The authenticated dashboard did not remain open.')
+    except Exception as error:
+        code = error.code if isinstance(error, LoginError) else 'FILTER_NOT_CONFIRMED'
+        reason = error.reason if isinstance(error, LoginError) else 'The In progress filter could not be confirmed.'
+        details = {'phase': phase, 'error_class': type(error).__name__, **filter_diagnostics(page)}
+        raise LoginError(code, reason + ' Filter diagnostics: ' + json.dumps(details, sort_keys=True)) from None
 
 
 def finish_login(page) -> dict:
