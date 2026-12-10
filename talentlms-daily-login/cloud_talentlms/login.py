@@ -145,6 +145,10 @@ def save_login_screenshot(page) -> bool:
     try:
         if not page_account_verified(page):
             return False
+        # The filter is selected before the dashboard finishes fetching its cards.
+        page.wait_for_load_state('networkidle', timeout=15000)
+        if not page_account_verified(page):
+            return False
         page.screenshot(path=str(SCREENSHOT), animations='disabled', timeout=15000)
         return True
     except Exception:
