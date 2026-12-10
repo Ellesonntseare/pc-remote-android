@@ -47,7 +47,7 @@ jobs:
           python -m pip install --disable-pip-version-check 'playwright==1.65.3'
           python -m playwright install --with-deps chromium
 
-      - name: Sign in and verify TalentLMS
+      - name: Sign in and select In progress
         id: signin
         if: steps.plan.outputs.should_login == 'true'
         continue-on-error: true
@@ -58,7 +58,7 @@ jobs:
 
       - name: Save verified login screenshot
         id: screenshot
-        if: steps.plan.outputs.should_login == 'true' && steps.signin.outcome == 'success'
+        if: always() && steps.plan.outputs.should_login == 'true' && hashFiles('talentlms-daily-login/cloud_talentlms/login-success.png') != ''
         uses: actions/upload-artifact@v4
         with:
           name: TalentLMS-login-screenshot-${{ github.run_id }}-${{ github.run_attempt }}
