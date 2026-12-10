@@ -56,6 +56,15 @@ jobs:
           TALENTLMS_PASSWORD: ${{ secrets.TALENTLMS_PASSWORD }}
         run: python talentlms-daily-login/cloud_talentlms/login.py
 
+      - name: Save verified login screenshot
+        if: steps.plan.outputs.should_login == 'true' && steps.signin.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TalentLMS-login-screenshot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: talentlms-daily-login/cloud_talentlms/login-success.png
+          retention-days: 1
+          if-no-files-found: warn
+
       - name: Write daily private report
         if: always()
         env:
