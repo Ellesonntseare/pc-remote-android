@@ -39,6 +39,11 @@ def report_text(result: dict, run_url: str) -> str:
         'NOT_STARTED': '⏳ Not started — schedule starts 19 October 2026',
         'SETUP_REQUIRED': '⚙️ Action required — add your TalentLMS login secrets',
     }.get(status, '❌ Login not confirmed')
+    screenshot = ''
+    if status == 'SUCCESS':
+        screenshot = (f'**Screenshot:** [Download TalentLMS login screenshot from this run]({run_url}#artifacts) '
+                      '(kept for 1 day; profile area masked).\n\n'
+                      if result.get('screenshot_saved') else '**Screenshot:** Could not be captured.\n\n')
     return (
         f'## TalentLMS login report — {result["date"]}\n\n'
         f'**Result:** {headline}\n\n'
@@ -47,6 +52,7 @@ def report_text(result: dict, run_url: str) -> str:
         f'**Run type:** {"Manual test" if result.get("manual") else "Daily scheduled report"}\n\n'
         f'**Checked at:** {result.get("checked_at", "Not available")}\n\n'
         f'**[Open the workflow run]({run_url})**\n\n'
+        f'{screenshot}'
         '_A verified login means the My Training page opened; it does not prove course attendance or lesson completion._\n'
     )
 
@@ -120,3 +126,4 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

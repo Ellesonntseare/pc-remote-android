@@ -1,7 +1,8 @@
 """Attempt browser sign-in, then verify the TalentLMS My Training page.
 
-Use only GitHub Actions Secrets for credentials. Never save passwords,
-session cookies, screenshots or private course information to GitHub.
+Use only GitHub Actions Secrets for credentials. Never log credentials,
+session cookies or private course information. A verified page screenshot,
+with the profile masked, is saved only as a short-lived workflow artifact.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ HOST = 'intersect-alfharon.talentlms.com'
 TARGET = 'https://intersect-alfharon.talentlms.com/plus/my/training'
 LOGIN = 'https://intersect-alfharon.talentlms.com/plus/login?redirect=%2Fmy%2Ftraining'
 OUTPUT = Path(__file__).with_name('result.json')
+SCREENSHOT = Path(__file__).with_name('login-success.png')
 
 
 class LoginError(Exception):
@@ -119,15 +121,38 @@ def verify_after_reload(page) -> bool:
     return wait_until_verified(page) and authenticated_session_verified(page)
 
 
+def save_login_screenshot(page) -> bool:
+    """Called only after authenticated My Training has passed verification."""
+    try:
+        if not page_training_verified(page):
+            return False
+        page.screenshot(
+            path=str(SCREENSHOT), full_page=False, animations='disabled',
+            mask=[page.locator('[data-testid="profile-menu"], #profile-menu')],
+            mask_color='#30343b', timeout=15000,
+        )
+        return True
+    except Exception:
+        # A screenshot failure must not turn a proven login into a login failure.
+        print('Verified login screenshot could not be saved.')
+        return False
+
+
 def safe_diagnostics(page) -> str:
     """Only booleans, never page text, tokens, profile or course information."""
     try:
-        flags = page.evaluate("""() => ({
+        flags = page.evaluate(r"""() => ({
             app_has_text: Boolean(document.querySelector('#app')?.innerText.trim()),
             account_menu_present: Boolean(document.querySelector('#profile-menu')),
             session_token_present: Boolean(localStorage.getItem('access_token')),
             javascript_fallback_in_body: document.body.innerText.toLowerCase()
                 .includes('you need to enable javascript'),
+            at_my_courses: location.pathname.replace(/\/$/, '') === '/plus/my/courses',
+            at_profile: location.pathname.replace(/\/$/, '') === '/plus/my/profile',
+            at_dashboard: location.pathname.replace(/\/$/, '') === '/plus/dashboard',
+            at_training: location.pathname.replace(/\/$/, '') === '/plus/my/training',
+            at_classic_account_page: location.pathname.startsWith('/my/'),
+            required_fields_present: Boolean(document.querySelector('input[required], [aria-required="true"]')),
         })""")
         return ' Diagnostic flags: ' + json.dumps(flags, sort_keys=True)
     except Exception:
@@ -186,7 +211,7 @@ def fail_with_diagnostics(page):
         raise LoginError('STILL_AT_LOGIN', 'The browser remained at the TalentLMS sign-in page after submission (password field visible: ' + ('yes' if password_visible else 'no') + '). Check username, password, or sign-in requirements.')
     if category == 'TRAINING':
         raise LoginError('TRAINING_PAGE_UNRECOGNIZED', 'My Training did not pass the authenticated interface and protected session checks.' + safe_diagnostics(page))
-    raise LoginError('REDIRECT_NOT_VERIFIED', 'The browser ended at ' + category + ' instead of a verified My Training page. Login may have succeeded on a different route or further steps may be needed.')
+    raise LoginError('REDIRECT_NOT_VERIFIED', 'The browser ended at ' + category + ' instead of a verified My Training page.' + safe_diagnostics(page))
 
 
 def find_credentials_fields(page):
@@ -212,7 +237,7 @@ def submit(page, password):
         password.press('Enter')
 
 
-def attempt_login(username: str, password: str) -> None:
+def attempt_login(username: str, password: str) -> bool:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, args=['--no-sandbox'])
         context = browser.new_context(viewport={'width': 1280, 'height': 800}, accept_downloads=False)
@@ -222,7 +247,7 @@ def attempt_login(username: str, password: str) -> None:
             page.goto(TARGET, wait_until='domcontentloaded', timeout=45000)
             if wait_until_verified(page, 8):
                 if verify_after_reload(page):
-                    return
+                    return save_login_screenshot(page)
             if not first_visible(page, ['input[type="password"]']):
                 page.goto(LOGIN, wait_until='domcontentloaded', timeout=45000)
                 for _ in range(20):
@@ -243,7 +268,7 @@ def attempt_login(username: str, password: str) -> None:
             while time.monotonic() < deadline:
                 if page_training_verified(page):
                     if verify_after_reload(page):
-                        return
+                        return save_login_screenshot(page)
                     raise LoginError('SESSION_NOT_VERIFIED', 'My Training opened, but the reloaded page and authenticated profile/training requests could not all be verified.' + safe_diagnostics(page))
                 category = safe_page_category(page)
                 invalid, challenge, password_visible = authentication_signals(page)
@@ -264,7 +289,9 @@ def attempt_login(username: str, password: str) -> None:
 
 
 def main() -> int:
+    SCREENSHOT.unlink(missing_ok=True)
     result = json.loads(OUTPUT.read_text(encoding='utf-8'))
+    result['screenshot_saved'] = False
     if not result['should_login']:
         return 0
     username = os.getenv('TALENTLMS_USERNAME', '').strip()
@@ -273,8 +300,8 @@ def main() -> int:
         result.update(status='SETUP_REQUIRED', reason='TalentLMS GitHub Actions secrets have not been configured.')
     else:
         try:
-            attempt_login(username, password)
-            result.update(status='SUCCESS', reason='Logged in, reloaded My Training, and verified authenticated profile and training access.')
+            screenshot_saved = attempt_login(username, password)
+            result.update(status='SUCCESS', reason='Logged in, reloaded My Training, and verified authenticated profile and training access.', screenshot_saved=screenshot_saved)
         except LoginError as error:
             result.update(status=error.code, reason=error.reason)
         except Exception:

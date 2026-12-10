@@ -1,9 +1,11 @@
 """Browser regression checks with synthetic accounts and intercepted endpoints."""
 import json
 import os
+import tempfile
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
@@ -109,6 +111,24 @@ class LoginBrowserTests(unittest.TestCase):
         self.assertNotIn('synthetic-test-token', detail)
         flags = json.loads(detail.split('Diagnostic flags: ', 1)[1])
         self.assertTrue(all(isinstance(value, bool) for value in flags.values()))
+
+    def test_verified_page_screenshot_is_saved(self):
+        self.open_training()
+        self.assertTrue(login.verify_after_reload(self.page))
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'success.png'
+            with patch.object(login, 'SCREENSHOT', output):
+                self.assertTrue(login.save_login_screenshot(self.page))
+            self.assertTrue(output.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_anonymous_page_is_not_screenshotted(self):
+        self.menu = False
+        self.open_training()
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'success.png'
+            with patch.object(login, 'SCREENSHOT', output):
+                self.assertFalse(login.save_login_screenshot(self.page))
+            self.assertFalse(output.exists())
 
     def test_external_origin_is_rejected(self):
         for url in ('http://' + login.HOST + '/plus/my/training',
