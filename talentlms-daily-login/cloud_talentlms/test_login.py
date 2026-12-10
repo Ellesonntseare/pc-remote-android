@@ -1,14 +1,19 @@
 """Browser regression checks with synthetic accounts and intercepted endpoints."""
 import json
 import os
+import struct
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import sync_playwright
 
 import login
+
+
+TEST_TOKEN = 'synthetic-test-token'
 
 
 class LoginBrowserTests(unittest.TestCase):
@@ -26,9 +31,10 @@ class LoginBrowserTests(unittest.TestCase):
         cls.playwright.stop()
 
     def setUp(self):
-        self.context = self.browser.new_context()
+        self.context = self.browser.new_context(offline=True, service_workers='block')
         self.page = self.context.new_page()
         self.profile_status = 200
+        self.profile_data = {'id': 123}
         self.training_status = 200
         self.training_data = []
         self.external_requests = []
@@ -44,21 +50,99 @@ class LoginBrowserTests(unittest.TestCase):
         if not url.startswith('https://' + login.HOST + '/'):
             self.external_requests.append(url)
             route.abort()
-        elif '/rest-api/v1/users/me/training' in url:
-            route.fulfill(status=self.training_status, json={'_data': self.training_data})
-        elif '/rest-api/v1/users/me' in url:
-            route.fulfill(status=self.profile_status, json={'_data': {'id': 123}})
+        elif url.startswith('https://' + login.HOST + '/rest-api/'):
+            if route.request.header_value('Authorization') != 'Bearer ' + TEST_TOKEN:
+                route.fulfill(status=401, json={'error': 'Unauthorized'})
+            elif url.endswith('/rest-api/v1/users/me/training'):
+                route.fulfill(status=self.training_status, json={'_data': self.training_data})
+            elif url.endswith('/rest-api/v1/users/me'):
+                route.fulfill(status=self.profile_status, json={'_data': self.profile_data})
+            else:
+                route.fulfill(status=404, json={})
         else:
-            token_script = "localStorage.setItem('access_token', 'synthetic-test-token');" if self.token else ''
-            menu = '<button id="profile-menu" data-testid="profile-menu">I-akhawunti</button>' if self.menu else ''
+            token_script = f"localStorage.setItem('access_token', '{TEST_TOKEN}');" if self.token else ''
+            menu = ('<button id="profile-menu" data-testid="profile-menu" '
+                    'style="width:160px;height:32px;background:blue">I-akhawunti</button>'
+                    if self.menu else '')
             route.fulfill(content_type='text/html', body=(
+                '<style>body{margin:0}#main-header{width:600px;height:60px;background:#eee}'
+                'main{width:700px;height:400px;background:magenta}</style>'
                 '<div>You need to enable JavaScript to run this app.</div>'
-                f'<div id="app"><main><h1>Funda</h1>{menu}</main></div>'
+                '<div id="app"><header id="main-header" role="banner">'
+                f'<section data-testid="topbar-menu">Home {menu}</section></header>'
+                '<main><h1>Funda</h1><p>Synthetic private message</p></main></div>'
                 f'<script>{token_script}</script>'
             ))
 
     def open_training(self):
         self.page.goto(login.TARGET)
+
+    def test_sign_in_submits_credentials_and_checks_profile_after_dashboard_reload(self):
+        self.token = False  # Only successful credential submission can issue this token.
+        credentials = {'username': 'synthetic-learner', 'password': 'synthetic-password'}
+        events = []
+        submissions = []
+        form_html = """
+            <form>
+              <input name="username" autocomplete="username">
+              <input name="password" type="password">
+              <button type="submit">Log in</button>
+            </form>
+            <script>
+              document.querySelector('form').onsubmit = async (event) => {
+                event.preventDefault();
+                const response = await fetch('/fixture/session', {
+                  method: 'POST',
+                  headers: {'Content-Type': 'application/json'},
+                  body: JSON.stringify(Object.fromEntries(new FormData(event.target))),
+                });
+                if (!response.ok) return;
+                const data = await response.json();
+                localStorage.setItem('access_token', data.token);
+                setTimeout(() => location.assign('/plus/dashboard'), 150);
+              };
+            </script>
+        """
+
+        def submit_credentials(route):
+            events.append('submit')
+            submissions.append(route.request.post_data_json)
+            if route.request.method == 'POST' and submissions[-1] == credentials:
+                route.fulfill(json={'token': TEST_TOKEN})
+            else:
+                route.fulfill(status=401, json={})
+
+        def dashboard(route):
+            events.append('dashboard')
+            route.fallback()
+
+        def profile(route):
+            events.append('profile')
+            route.fallback()
+
+        def capture(page):
+            events.append('screenshot')
+            self.assertEqual(page.url, 'https://' + login.HOST + '/plus/dashboard')
+            return True
+
+        self.context.route('**/plus/my/training', lambda route: route.fulfill(
+            content_type='text/html',
+            body=f'<script>location.replace({json.dumps(login.LOGIN)})</script>'))
+        self.context.route('**/plus/login*', lambda route: route.fulfill(
+            content_type='text/html', body=form_html))
+        self.context.route('**/fixture/session', submit_credentials)
+        self.context.route('**/plus/dashboard', dashboard)
+        self.context.route('**/rest-api/v1/users/me', profile)
+        # Inject the routed browser context at launch. Production opens the page,
+        # finds and fills the fields, submits, reloads, and makes the API request.
+        launcher = Mock()
+        launcher.chromium.launch.return_value.new_context.return_value = self.context
+        with patch.object(login, 'sync_playwright', return_value=nullcontext(launcher)), \
+             patch.object(login, 'save_login_screenshot', side_effect=capture):
+            self.assertTrue(login.attempt_login(credentials['username'], credentials['password']))
+        self.assertEqual(submissions, [credentials])
+        self.assertEqual(events, ['submit', 'dashboard', 'dashboard', 'profile', 'screenshot'])
+        self.assertEqual(self.external_requests, [])
 
     def test_localized_heading_and_empty_training_verify_after_reload(self):
         self.open_training()
@@ -67,11 +151,12 @@ class LoginBrowserTests(unittest.TestCase):
 
     def test_training_redirect_to_home_is_a_verified_login(self):
         self.context.route('**/plus/my/training', lambda route: route.fulfill(
-            status=302, headers={'Location': 'https://' + login.HOST + '/plus/dashboard'}))
+            content_type='text/html', body="<script>location.replace('/plus/dashboard')</script>"))
         # Home replaces My Training for this account; separate training access
         # must not be confused with whether the user is signed in.
         self.training_status = 403
         self.open_training()
+        self.page.wait_for_url('**/plus/dashboard')
         self.assertTrue(self.page.url.endswith('/plus/dashboard'))
         self.assertTrue(login.verify_after_reload(self.page))
 
@@ -95,18 +180,34 @@ class LoginBrowserTests(unittest.TestCase):
         self.open_training()
         self.assertFalse(login.authenticated_session_verified(self.page))
 
+    def test_incorrect_bearer_token_does_not_prove_login(self):
+        self.open_training()
+        self.page.evaluate("localStorage.setItem('access_token', 'wrong-token')")
+        self.assertFalse(login.authenticated_session_verified(self.page))
+
     def test_expired_session_is_rejected(self):
         self.profile_status = 401
         self.open_training()
         self.assertFalse(login.verify_after_reload(self.page))
 
-    def test_training_access_is_required(self):
+    def test_training_access_is_optional_for_login_verification(self):
         self.training_status = 403
+        self.open_training()
+        self.assertTrue(login.authenticated_session_verified(self.page))
+
+    def test_forbidden_profile_is_rejected(self):
+        self.profile_status = 403
         self.open_training()
         self.assertFalse(login.authenticated_session_verified(self.page))
 
-    def test_unexpected_training_response_is_rejected(self):
-        self.training_data = {'message': 'not a training response'}
+    def test_html_profile_response_is_rejected(self):
+        self.context.route('**/rest-api/v1/users/me', lambda route: route.fulfill(
+            content_type='text/html', body='<html>Sign in</html>'))
+        self.open_training()
+        self.assertFalse(login.authenticated_session_verified(self.page))
+
+    def test_profile_without_account_id_is_rejected(self):
+        self.profile_data = {}
         self.open_training()
         self.assertFalse(login.authenticated_session_verified(self.page))
 
@@ -129,14 +230,32 @@ class LoginBrowserTests(unittest.TestCase):
         flags = json.loads(detail.split('Diagnostic flags: ', 1)[1])
         self.assertTrue(all(isinstance(value, bool) for value in flags.values()))
 
-    def test_verified_page_screenshot_is_saved(self):
+    def test_verified_screenshot_crops_header_and_masks_profile(self):
         self.open_training()
         self.assertTrue(login.verify_after_reload(self.page))
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / 'success.png'
             with patch.object(login, 'SCREENSHOT', output):
                 self.assertTrue(login.save_login_screenshot(self.page))
-            self.assertTrue(output.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
+                before = output.read_bytes()
+                self.assertTrue(before.startswith(b'\x89PNG\r\n\x1a\n'))
+                self.assertEqual(struct.unpack('>II', before[16:24]), (600, 60))
+                # Alter both private regions. A crop including the message or
+                # exposing the profile name or color would produce different pixels.
+                self.page.locator('main').evaluate("""e => {
+                    e.style.background = 'cyan';
+                    e.textContent = 'Another private account message';
+                }""")
+                self.page.locator('#profile-menu').evaluate("""e => {
+                    e.style.background = 'lime';
+                    e.textContent = 'Private Learner Name';
+                }""")
+                self.assertTrue(login.save_login_screenshot(self.page))
+                self.assertEqual(output.read_bytes(), before)
+                # Prove the visible authenticated navigation is really captured.
+                self.page.locator('#main-header').evaluate("e => e.style.background = 'orange'")
+                self.assertTrue(login.save_login_screenshot(self.page))
+                self.assertNotEqual(output.read_bytes(), before)
 
     def test_anonymous_page_is_not_screenshotted(self):
         self.menu = False

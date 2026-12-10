@@ -1,4 +1,4 @@
-"""Publish a daily TalentLMS status in Actions summary and private GitHub Issues."""
+"""Publish status-only TalentLMS reports in Actions and GitHub Issues."""
 from __future__ import annotations
 
 import json
@@ -31,7 +31,7 @@ def load_result() -> dict:
     return result
 
 
-def report_text(result: dict, run_url: str) -> str:
+def report_text(result: dict, run_url: str, screenshot_url: str = '') -> str:
     status = result['status']
     headline = {
         'SUCCESS': '✅ Success — authenticated TalentLMS account verified',
@@ -41,9 +41,13 @@ def report_text(result: dict, run_url: str) -> str:
     }.get(status, '❌ Login not confirmed')
     screenshot = ''
     if status == 'SUCCESS':
-        screenshot = (f'**Screenshot:** [Download TalentLMS login screenshot from this run]({run_url}#artifacts) '
-                      '(kept for 1 day; profile area masked).\n\n'
-                      if result.get('screenshot_saved') else '**Screenshot:** Could not be captured.\n\n')
+        if result.get('screenshot_saved') and screenshot_url.startswith(run_url + '/artifacts/'):
+            screenshot = (f'**Screenshot:** [Download TalentLMS login screenshot]({screenshot_url}) '
+                          '(kept for 1 day; navigation only, profile masked).\n\n')
+        elif result.get('screenshot_saved'):
+            screenshot = '**Screenshot:** Captured, but artifact upload was not confirmed. Check the workflow upload step.\n\n'
+        else:
+            screenshot = '**Screenshot:** Could not be captured.\n\n'
     return (
         f'## TalentLMS login report — {result["date"]}\n\n'
         f'**Result:** {headline}\n\n'
@@ -104,7 +108,7 @@ def main() -> int:
     result = load_result()
     repo = os.environ.get('GITHUB_REPOSITORY', '')
     run_url = f'https://github.com/{repo}/actions/runs/{os.getenv("GITHUB_RUN_ID", "")}'
-    body = report_text(result, run_url)
+    body = report_text(result, run_url, os.getenv('TALENTLMS_SCREENSHOT_URL', ''))
     summary_path = os.getenv('GITHUB_STEP_SUMMARY')
     if summary_path:
         with open(summary_path, 'a', encoding='utf-8') as summary:
@@ -112,7 +116,7 @@ def main() -> int:
     OUTPUT.write_text(json.dumps(result, indent=2), encoding='utf-8')
     token = os.getenv('GITHUB_TOKEN', '')
     if not token or not repo:
-        print('Could not create private GitHub Issue: GitHub job token unavailable.')
+        print('Could not create GitHub Issue: GitHub job token unavailable.')
         return 1
     try:
         issue_url = upsert_issue(token, repo, os.environ.get('GITHUB_REPOSITORY_OWNER', ''), result, body)
@@ -120,7 +124,7 @@ def main() -> int:
         # Do not print raw API responses that could contain private information.
         print(f'GitHub Issue report could not be saved ({type(error).__name__}). Check Issues and GITHUB_TOKEN permissions.')
         return 1
-    print(f'Daily report saved privately: {issue_url}')
+    print(f'Daily login report saved: {issue_url}')
     return 0
 
 

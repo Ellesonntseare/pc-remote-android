@@ -89,28 +89,24 @@ def wait_until_verified(page, wait_seconds: int = 45) -> bool:
 
 
 SESSION_CHECK = r"""async (host) => {
-    const result = {profile_ok: false, training_ok: false};
+    const result = {profile_ok: false, status: 0, retryable: false};
     if (location.origin !== 'https://' + host) return result;
     const token = localStorage.getItem('access_token');
-    if (!token) return result;
+    if (!token) return {...result, retryable: true};
     const role = localStorage.getItem('default_role') || 'learner';
     const headers = {Authorization: 'Bearer ' + token, 'Current-Role': role};
-    async function read(path, valid) {
-        try {
-            const response = await fetch(path, {
-                headers, credentials: 'same-origin', redirect: 'error',
-                cache: 'no-store', signal: AbortSignal.timeout(10000),
-            });
-            if (response.status !== 200) return false;
-            const data = await response.json();
-            return valid(data._data);
-        } catch (_) { return false; }
-    }
-    result.profile_ok = await read('/rest-api/v1/users/me',
-        data => Boolean(data && typeof data === 'object' && data.id));
-    if (location.pathname.replace(/\/$/, '') === '/plus/my/training') {
-        result.training_ok = await read('/rest-api/v1/users/me/training',
-            data => Array.isArray(data));
+    try {
+        const response = await fetch('/rest-api/v1/users/me', {
+            headers, credentials: 'same-origin', redirect: 'error',
+            cache: 'no-store', signal: AbortSignal.timeout(10000),
+        });
+        result.status = response.status;
+        result.retryable = response.status === 429 || response.status >= 500;
+        if (response.status !== 200) return result;
+        const data = (await response.json())._data;
+        result.profile_ok = Boolean(data && typeof data === 'object' && data.id);
+    } catch (_) {
+        result.retryable = result.status === 0;
     }
     // Tokens, profile details and course data stay inside the browser.
     return result;
@@ -120,13 +116,21 @@ SESSION_CHECK = r"""async (host) => {
 def authenticated_session_verified(page) -> bool:
     if not safe_account_url(page.url):
         return False
-    result = page.evaluate(SESSION_CHECK, HOST)
-    # This portal's simple learner layout redirects My Training to Home.
-    # A server-verified profile is required on both supported private pages.
-    return result.get('profile_ok') is True and (
-        urlparse(page.url).path.rstrip('/') == '/plus/dashboard'
-        or result.get('training_ok') is True
-    )
+    # Login is independent of course enrollment/access. A server-verified
+    # profile is required on both supported private pages.
+    for attempt in range(3):
+        if not safe_account_url(page.url):
+            return False
+        result = page.evaluate(SESSION_CHECK, HOST)
+        if result.get('profile_ok') is True:
+            return True
+        if not result.get('retryable'):
+            break
+        if attempt < 2:
+            page.wait_for_timeout(1000)
+    print('Profile session verification not confirmed (HTTP status: '
+          + str(result.get('status', 0)) + ').')
+    return False
 
 
 def verify_after_reload(page) -> bool:
@@ -139,9 +143,11 @@ def save_login_screenshot(page) -> bool:
     try:
         if not page_account_verified(page):
             return False
-        page.screenshot(
-            path=str(SCREENSHOT), full_page=False, animations='disabled',
-            mask=[page.locator('[data-testid="profile-menu"], #profile-menu, h1')],
+        # Screenshot only the native account navigation. This public repository
+        # must never receive course cards, announcements or the learner's name.
+        page.locator('#main-header').screenshot(
+            path=str(SCREENSHOT), animations='disabled',
+            mask=[page.locator('[data-testid="profile-menu"], #profile-menu')],
             mask_color='#30343b', timeout=15000,
         )
         return True
