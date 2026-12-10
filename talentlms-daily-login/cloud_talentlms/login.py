@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,9 +28,16 @@ class LoginError(Exception):
         self.reason = reason
 
 
+def safe_portal_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return (parsed.scheme == 'https' and parsed.hostname == HOST
+            and parsed.port in (None, 443)
+            and parsed.username is None and parsed.password is None)
+
+
 def safe_training_url(url: str) -> bool:
     parsed = urlparse(url)
-    return parsed.scheme == 'https' and parsed.hostname == HOST and (
+    return safe_portal_url(url) and (
         parsed.path.rstrip('/') == '/plus/my/training' or
         parsed.path.startswith('/plus/my/training/')
     )
@@ -53,28 +59,85 @@ def page_training_verified(page) -> bool:
     try:
         if first_visible(page, ['input[type="password"]']):
             return False
-        body = page.locator('body').inner_text(timeout=3000).lower()
-        if not body.strip() or 'you need to enable javascript' in body:
-            return False
-        # Do not treat a matching URL alone as a successful login.
-        return bool(re.search(r'\b(my training|my courses|assigned courses|learning plan|course catalog|courses|training)\b', body))
+        # The heading is configurable/localized. The private account menu is a
+        # stable TalentLMS component and also exists when no courses are assigned.
+        # Read only the React app: body text can include a noscript fallback.
+        app_text = page.locator('#app').inner_text(timeout=3000)
+        return bool(app_text.strip()) and first_visible(page, [
+            '[data-testid="profile-menu"]', '#profile-menu',
+        ]) is not None
     except Exception:
         return False
 
 
-def wait_until_verified(page, wait_seconds: int = 18) -> bool:
+def wait_until_verified(page, wait_seconds: int = 45) -> bool:
     until = time.monotonic() + wait_seconds
     while time.monotonic() < until:
         if page_training_verified(page):
             return True
-        time.sleep(0.5)
+        # Playwright must keep dispatching browser events while React loads.
+        page.wait_for_timeout(500)
     return False
+
+
+SESSION_CHECK = r"""async (host) => {
+    const result = {profile_ok: false, training_ok: false};
+    if (location.origin !== 'https://' + host) return result;
+    const token = localStorage.getItem('access_token');
+    if (!token) return result;
+    const role = localStorage.getItem('default_role') || 'learner';
+    const headers = {Authorization: 'Bearer ' + token, 'Current-Role': role};
+    async function read(path, valid) {
+        try {
+            const response = await fetch(path, {
+                headers, credentials: 'same-origin', redirect: 'error',
+                cache: 'no-store', signal: AbortSignal.timeout(10000),
+            });
+            if (response.status !== 200) return false;
+            const data = await response.json();
+            return valid(data._data);
+        } catch (_) { return false; }
+    }
+    result.profile_ok = await read('/rest-api/v1/users/me',
+        data => Boolean(data && typeof data === 'object' && data.id));
+    result.training_ok = await read('/rest-api/v1/users/me/training',
+        data => Array.isArray(data));
+    // Tokens, profile details and course data stay inside the browser.
+    return result;
+}"""
+
+
+def authenticated_session_verified(page) -> bool:
+    if not safe_training_url(page.url):
+        return False
+    result = page.evaluate(SESSION_CHECK, HOST)
+    return result.get('profile_ok') is True and result.get('training_ok') is True
+
+
+def verify_after_reload(page) -> bool:
+    page.reload(wait_until='domcontentloaded', timeout=45000)
+    return wait_until_verified(page) and authenticated_session_verified(page)
+
+
+def safe_diagnostics(page) -> str:
+    """Only booleans, never page text, tokens, profile or course information."""
+    try:
+        flags = page.evaluate("""() => ({
+            app_has_text: Boolean(document.querySelector('#app')?.innerText.trim()),
+            account_menu_present: Boolean(document.querySelector('#profile-menu')),
+            session_token_present: Boolean(localStorage.getItem('access_token')),
+            javascript_fallback_in_body: document.body.innerText.toLowerCase()
+                .includes('you need to enable javascript'),
+        })""")
+        return ' Diagnostic flags: ' + json.dumps(flags, sort_keys=True)
+    except Exception:
+        return ' Diagnostic flags unavailable.'
 
 
 def safe_page_category(page):
     """Report only a coarse page category; never include URL query, text or credentials."""
     parsed = urlparse(page.url)
-    if parsed.hostname != HOST or parsed.scheme != 'https':
+    if not safe_portal_url(page.url):
         return 'EXTERNAL_AUTH'
     route = parsed.path.lower().rstrip('/')
     if route == '/plus/my/training':
@@ -122,7 +185,7 @@ def fail_with_diagnostics(page):
     if category == 'LOGIN':
         raise LoginError('STILL_AT_LOGIN', 'The browser remained at the TalentLMS sign-in page after submission (password field visible: ' + ('yes' if password_visible else 'no') + '). Check username, password, or sign-in requirements.')
     if category == 'TRAINING':
-        raise LoginError('TRAINING_PAGE_UNRECOGNIZED', 'The browser reached the correct My Training URL but the expected authenticated course interface was not recognized.')
+        raise LoginError('TRAINING_PAGE_UNRECOGNIZED', 'My Training did not pass the authenticated interface and protected session checks.' + safe_diagnostics(page))
     raise LoginError('REDIRECT_NOT_VERIFIED', 'The browser ended at ' + category + ' instead of a verified My Training page. Login may have succeeded on a different route or further steps may be needed.')
 
 
@@ -158,29 +221,30 @@ def attempt_login(username: str, password: str) -> None:
             page = context.new_page()
             page.goto(TARGET, wait_until='domcontentloaded', timeout=45000)
             if wait_until_verified(page, 8):
-                page.reload(wait_until='domcontentloaded', timeout=45000)
-                if wait_until_verified(page, 12):
+                if verify_after_reload(page):
                     return
             if not first_visible(page, ['input[type="password"]']):
                 page.goto(LOGIN, wait_until='domcontentloaded', timeout=45000)
                 for _ in range(20):
                     if first_visible(page, ['input[type="password"]']):
                         break
-                    time.sleep(0.4)
+                    page.wait_for_timeout(400)
             if safe_page_category(page) == 'EXTERNAL_AUTH':
                 raise LoginError('EXTERNAL_AUTH_REQUIRED', 'Login redirected to a different identity provider. Credentials were not entered into that provider.')
             username_field, password_field = find_credentials_fields(page)
             if username_field is None or password_field is None:
                 raise LoginError('FORM_UNAVAILABLE', 'The portal did not show a standard username/password form (possibly SSO).')
+            if not safe_portal_url(page.url):
+                raise LoginError('EXTERNAL_AUTH_REQUIRED', 'Credentials were not entered outside the configured TalentLMS portal.')
             username_field.fill(username)
             password_field.fill(password)
             submit(page, password_field)
-            deadline = time.monotonic() + 40
+            deadline = time.monotonic() + 75
             while time.monotonic() < deadline:
                 if page_training_verified(page):
-                    page.reload(wait_until='domcontentloaded', timeout=45000)
-                    if wait_until_verified(page, 12):
+                    if verify_after_reload(page):
                         return
+                    raise LoginError('SESSION_NOT_VERIFIED', 'My Training opened, but the reloaded page and authenticated profile/training requests could not all be verified.' + safe_diagnostics(page))
                 category = safe_page_category(page)
                 invalid, challenge, password_visible = authentication_signals(page)
                 if invalid:
@@ -192,7 +256,7 @@ def attempt_login(username: str, password: str) -> None:
                 if category == 'OTHER_ACCOUNT_PAGE' and not password_visible:
                     page.goto(TARGET, wait_until='domcontentloaded', timeout=45000)
                 else:
-                    time.sleep(1)
+                    page.wait_for_timeout(1000)
             fail_with_diagnostics(page)
         finally:
             context.close()
@@ -210,7 +274,7 @@ def main() -> int:
     else:
         try:
             attempt_login(username, password)
-            result.update(status='SUCCESS', reason='Logged in and verified My Training after reloading the page.')
+            result.update(status='SUCCESS', reason='Logged in, reloaded My Training, and verified authenticated profile and training access.')
         except LoginError as error:
             result.update(status=error.code, reason=error.reason)
         except Exception:
@@ -224,3 +288,4 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
