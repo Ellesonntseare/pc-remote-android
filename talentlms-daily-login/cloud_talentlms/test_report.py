@@ -25,6 +25,19 @@ class ScreenshotReportTests(unittest.TestCase):
                                   self.run_url, self.run_url + '/artifacts/456')
         self.assertNotIn('Download TalentLMS', text)
 
+    def test_filter_is_reported_as_verified_only_when_selected(self):
+        text = report.report_text(dict(self.result, login_verified=True,
+                                      in_progress_selected=True), self.run_url)
+        self.assertIn('**In progress filter:** Selected and verified', text)
+
+    def test_filter_failure_preserves_the_verified_login_proof(self):
+        url = self.run_url + '/artifacts/456'
+        text = report.report_text(dict(self.result, status='FILTER_NOT_VERIFIED',
+                                      login_verified=True, in_progress_selected=False),
+                                  self.run_url, url)
+        self.assertIn('Login verified — In progress filter not confirmed', text)
+        self.assertIn('](' + url + ')', text)
+
 
 if __name__ == '__main__':
     unittest.main()

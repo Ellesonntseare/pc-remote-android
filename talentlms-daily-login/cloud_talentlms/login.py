@@ -1,4 +1,4 @@
-"""Attempt browser sign-in, then verify the TalentLMS My Training page.
+"""Verify browser sign-in, then select the In progress dashboard view.
 
 Use only GitHub Actions Secrets for credentials. Never log credentials,
 session cookies or private course information. A verified page screenshot,
@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright
 
 HOST = 'intersect-alfharon.talentlms.com'
+DASHBOARD = 'https://' + HOST + '/plus/dashboard'
+FILTER_UI_TIMEOUT = 15000
 TARGET = 'https://intersect-alfharon.talentlms.com/plus/my/training'
 LOGIN = 'https://intersect-alfharon.talentlms.com/plus/login?redirect=%2Fmy%2Ftraining'
 OUTPUT = Path(__file__).with_name('result.json')
@@ -157,6 +159,43 @@ def save_login_screenshot(page) -> bool:
         return False
 
 
+def select_in_progress(page):
+    if page.url.rstrip('/') != DASHBOARD:
+        page.goto(DASHBOARD, wait_until='domcontentloaded', timeout=45000)
+    if not wait_until_verified(page) or page.url.rstrip('/') != DASHBOARD:
+        raise LoginError('DASHBOARD_UNAVAILABLE', 'The authenticated dashboard did not open.')
+    view = page.get_by_role('button', name='View', exact=True)
+    option = page.get_by_role('radio', name='In progress', exact=True)
+    view.click(timeout=FILTER_UI_TIMEOUT)
+    option.check(timeout=FILTER_UI_TIMEOUT)
+    if option.is_visible():
+        view.click(timeout=FILTER_UI_TIMEOUT)
+    option.wait_for(state='hidden', timeout=FILTER_UI_TIMEOUT)
+    # Reopen the menu and read the selection back without selecting it again.
+    view.click(timeout=FILTER_UI_TIMEOUT)
+    if not option.is_checked(timeout=FILTER_UI_TIMEOUT):
+        raise LoginError('FILTER_NOT_CONFIRMED', 'The In progress filter could not be confirmed.')
+    view.click(timeout=FILTER_UI_TIMEOUT)
+    option.wait_for(state='hidden', timeout=FILTER_UI_TIMEOUT)
+    if not safe_portal_url(page.url) or urlparse(page.url).path.rstrip('/') != '/plus/dashboard':
+        raise LoginError('DASHBOARD_UNAVAILABLE', 'The authenticated dashboard did not remain open.')
+
+
+def finish_login(page) -> dict:
+    outcome = dict(login_verified=True, screenshot_saved=save_login_screenshot(page),
+                   in_progress_selected=False)
+    try:
+        select_in_progress(page)
+        outcome.update(status='SUCCESS', in_progress_selected=True,
+                       reason='Verified login and confirmed the In progress dashboard view.')
+    except LoginError as error:
+        outcome.update(status=error.code, reason=error.reason)
+    except Exception:
+        # Playwright errors can include private page content.
+        outcome.update(status='FILTER_NOT_CONFIRMED', reason='The In progress filter could not be confirmed.')
+    return outcome
+
+
 def safe_diagnostics(page) -> str:
     """Only booleans, never page text, tokens, profile or course information."""
     try:
@@ -256,7 +295,7 @@ def submit(page, password):
         password.press('Enter')
 
 
-def attempt_login(username: str, password: str) -> bool:
+def attempt_login(username: str, password: str) -> dict:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, args=['--no-sandbox'])
         context = browser.new_context(viewport={'width': 1280, 'height': 800}, accept_downloads=False)
@@ -266,7 +305,7 @@ def attempt_login(username: str, password: str) -> bool:
             page.goto(TARGET, wait_until='domcontentloaded', timeout=45000)
             if wait_until_verified(page, 8):
                 if verify_after_reload(page):
-                    return save_login_screenshot(page)
+                    return finish_login(page)
             if not first_visible(page, ['input[type="password"]']):
                 page.goto(LOGIN, wait_until='domcontentloaded', timeout=45000)
                 for _ in range(20):
@@ -287,7 +326,7 @@ def attempt_login(username: str, password: str) -> bool:
             while time.monotonic() < deadline:
                 if page_account_verified(page):
                     if verify_after_reload(page):
-                        return save_login_screenshot(page)
+                        return finish_login(page)
                     raise LoginError('SESSION_NOT_VERIFIED', 'The account page opened, but its reloaded interface and protected session could not be verified.' + safe_diagnostics(page))
                 category = safe_page_category(page)
                 invalid, challenge, password_visible = authentication_signals(page)
@@ -309,7 +348,7 @@ def attempt_login(username: str, password: str) -> bool:
 def main() -> int:
     SCREENSHOT.unlink(missing_ok=True)
     result = json.loads(OUTPUT.read_text(encoding='utf-8'))
-    result['screenshot_saved'] = False
+    result.update(login_verified=False, screenshot_saved=False, in_progress_selected=False)
     if not result['should_login']:
         return 0
     username = os.getenv('TALENTLMS_USERNAME', '').strip()
@@ -318,8 +357,7 @@ def main() -> int:
         result.update(status='SETUP_REQUIRED', reason='TalentLMS GitHub Actions secrets have not been configured.')
     else:
         try:
-            screenshot_saved = attempt_login(username, password)
-            result.update(status='SUCCESS', reason='Logged in, reloaded the TalentLMS account page, and verified the authenticated profile.', screenshot_saved=screenshot_saved)
+            result.update(attempt_login(username, password))
         except LoginError as error:
             result.update(status=error.code, reason=error.reason)
         except Exception:

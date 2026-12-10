@@ -48,3 +48,7 @@ Screenshots are retained for **1 day**. Only the native account-navigation heade
 ## Repeatable browser environment
 
 The cloud workflow uses Ubuntu 24.04 and Playwright 1.65.3, matching the tested browser automation version. The explicit runner avoids unexpected changes to the `ubuntu-latest` browser-dependency packages.
+
+## After sign-in
+
+After verifying the session and saving the masked navigation screenshot, the automation opens **View**, selects **In progress**, closes and reopens the menu to confirm the selection persisted, then closes the menu. It stops on the filtered dashboard. The daily report records login verification and In progress selection separately. A filter failure makes the run fail while preserving any verified login screenshot.

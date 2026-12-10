@@ -39,8 +39,13 @@ def report_text(result: dict, run_url: str, screenshot_url: str = '') -> str:
         'NOT_STARTED': '⏳ Not started — schedule starts 19 October 2026',
         'SETUP_REQUIRED': '⚙️ Action required — add your TalentLMS login secrets',
     }.get(status, '❌ Login not confirmed')
+    login_verified = result.get('login_verified', status == 'SUCCESS')
+    if status != 'SUCCESS' and login_verified:
+        headline = '⚠️ Login verified — In progress filter not confirmed'
+    filter_status = ('Selected and verified' if result.get('in_progress_selected')
+                     else 'Not confirmed' if login_verified else 'Not attempted')
     screenshot = ''
-    if status == 'SUCCESS':
+    if login_verified:
         if result.get('screenshot_saved') and screenshot_url.startswith(run_url + '/artifacts/'):
             screenshot = (f'**Screenshot:** [Download TalentLMS login screenshot]({screenshot_url}) '
                           '(kept for 1 day; navigation only, profile masked).\n\n')
@@ -52,6 +57,7 @@ def report_text(result: dict, run_url: str, screenshot_url: str = '') -> str:
         f'## TalentLMS login report — {result["date"]}\n\n'
         f'**Result:** {headline}\n\n'
         f'**Detail:** {result.get("reason", "Not available")}\n\n'
+        f'**In progress filter:** {filter_status}\n\n'
         f'**Scheduled login:** 08:00 SAST, Monday–Friday (from 19 October 2026)\n\n'
         f'**Run type:** {"Manual test" if result.get("manual") else "Daily scheduled report"}\n\n'
         f'**Checked at:** {result.get("checked_at", "Not available")}\n\n'

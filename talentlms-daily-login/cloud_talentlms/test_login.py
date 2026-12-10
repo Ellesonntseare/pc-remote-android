@@ -15,8 +15,34 @@ import login
 
 TEST_TOKEN = 'synthetic-test-token'
 
+DASHBOARD_FILTER = """
+    <button id="view">View</button>
+    <fieldset id="options" hidden>
+      <label><input name="status" type="radio" checked>All</label>
+      <label><input name="status" id="open" type="radio">In progress</label>
+    </fieldset>
+    <button>Start course</button><button>Resume course</button>
+    <script>
+      window.fixtureEvents = [];
+      function record(action) {
+        fixtureEvents.push(action);
+        window.notifyFixtureEvent?.(action);
+      }
+      document.querySelector('#view').onclick = () => {
+        const options = document.querySelector('#options');
+        options.hidden = !options.hidden;
+        record(options.hidden ? 'close filters' : 'open filters');
+      };
+      document.querySelector('#open').onchange = () => record('select In progress');
+      document.addEventListener('click', event => {
+        if (event.target.matches('button') && event.target.textContent.endsWith('course'))
+          record('course interaction');
+      });
+    </script>
+"""
 
-class LoginBrowserTests(unittest.TestCase):
+
+class BrowserTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
@@ -70,13 +96,15 @@ class LoginBrowserTests(unittest.TestCase):
                 '<div>You need to enable JavaScript to run this app.</div>'
                 '<div id="app"><header id="main-header" role="banner">'
                 f'<section data-testid="topbar-menu">Home {menu}</section></header>'
-                '<main><h1>Funda</h1><p>Synthetic private message</p></main></div>'
+                f'<main><h1>Funda</h1><p>Synthetic private message</p>{DASHBOARD_FILTER}</main></div>'
                 f'<script>{token_script}</script>'
             ))
 
     def open_training(self):
         self.page.goto(login.TARGET)
 
+
+class LoginBrowserTests(BrowserTestCase):
     def test_sign_in_submits_credentials_and_checks_profile_after_dashboard_reload(self):
         self.token = False  # Only successful credential submission can issue this token.
         credentials = {'username': 'synthetic-learner', 'password': 'synthetic-password'}
@@ -133,15 +161,23 @@ class LoginBrowserTests(unittest.TestCase):
         self.context.route('**/fixture/session', submit_credentials)
         self.context.route('**/plus/dashboard', dashboard)
         self.context.route('**/rest-api/v1/users/me', profile)
+        self.context.expose_function('notifyFixtureEvent', lambda action: events.append(action))
         # Inject the routed browser context at launch. Production opens the page,
         # finds and fills the fields, submits, reloads, and makes the API request.
         launcher = Mock()
         launcher.chromium.launch.return_value.new_context.return_value = self.context
         with patch.object(login, 'sync_playwright', return_value=nullcontext(launcher)), \
              patch.object(login, 'save_login_screenshot', side_effect=capture):
-            self.assertTrue(login.attempt_login(credentials['username'], credentials['password']))
+            result = login.attempt_login(credentials['username'], credentials['password'])
+        self.assertEqual(result['status'], 'SUCCESS')
+        self.assertTrue(result['login_verified'])
+        self.assertTrue(result['screenshot_saved'])
+        self.assertTrue(result['in_progress_selected'])
         self.assertEqual(submissions, [credentials])
-        self.assertEqual(events, ['submit', 'dashboard', 'dashboard', 'profile', 'screenshot'])
+        self.assertEqual(events, [
+            'submit', 'dashboard', 'dashboard', 'profile', 'screenshot', 'open filters',
+            'select In progress', 'close filters', 'open filters', 'close filters',
+        ])
         self.assertEqual(self.external_requests, [])
 
     def test_localized_heading_and_empty_training_verify_after_reload(self):
