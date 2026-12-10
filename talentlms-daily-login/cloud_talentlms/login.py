@@ -45,6 +45,12 @@ def safe_training_url(url: str) -> bool:
     )
 
 
+def safe_account_url(url: str) -> bool:
+    return safe_portal_url(url) and urlparse(url).path.rstrip('/') in (
+        '/plus/my/training', '/plus/dashboard',
+    )
+
+
 def first_visible(page, css_selectors):
     for selector in css_selectors:
         locator = page.locator(selector)
@@ -55,8 +61,8 @@ def first_visible(page, css_selectors):
     return None
 
 
-def page_training_verified(page) -> bool:
-    if not safe_training_url(page.url):
+def page_account_verified(page) -> bool:
+    if not safe_account_url(page.url):
         return False
     try:
         if first_visible(page, ['input[type="password"]']):
@@ -75,7 +81,7 @@ def page_training_verified(page) -> bool:
 def wait_until_verified(page, wait_seconds: int = 45) -> bool:
     until = time.monotonic() + wait_seconds
     while time.monotonic() < until:
-        if page_training_verified(page):
+        if page_account_verified(page):
             return True
         # Playwright must keep dispatching browser events while React loads.
         page.wait_for_timeout(500)
@@ -102,18 +108,25 @@ SESSION_CHECK = r"""async (host) => {
     }
     result.profile_ok = await read('/rest-api/v1/users/me',
         data => Boolean(data && typeof data === 'object' && data.id));
-    result.training_ok = await read('/rest-api/v1/users/me/training',
-        data => Array.isArray(data));
+    if (location.pathname.replace(/\/$/, '') === '/plus/my/training') {
+        result.training_ok = await read('/rest-api/v1/users/me/training',
+            data => Array.isArray(data));
+    }
     // Tokens, profile details and course data stay inside the browser.
     return result;
 }"""
 
 
 def authenticated_session_verified(page) -> bool:
-    if not safe_training_url(page.url):
+    if not safe_account_url(page.url):
         return False
     result = page.evaluate(SESSION_CHECK, HOST)
-    return result.get('profile_ok') is True and result.get('training_ok') is True
+    # This portal's simple learner layout redirects My Training to Home.
+    # A server-verified profile is required on both supported private pages.
+    return result.get('profile_ok') is True and (
+        urlparse(page.url).path.rstrip('/') == '/plus/dashboard'
+        or result.get('training_ok') is True
+    )
 
 
 def verify_after_reload(page) -> bool:
@@ -122,13 +135,13 @@ def verify_after_reload(page) -> bool:
 
 
 def save_login_screenshot(page) -> bool:
-    """Called only after authenticated My Training has passed verification."""
+    """Called only after the authenticated account has passed verification."""
     try:
-        if not page_training_verified(page):
+        if not page_account_verified(page):
             return False
         page.screenshot(
             path=str(SCREENSHOT), full_page=False, animations='disabled',
-            mask=[page.locator('[data-testid="profile-menu"], #profile-menu')],
+            mask=[page.locator('[data-testid="profile-menu"], #profile-menu, h1')],
             mask_color='#30343b', timeout=15000,
         )
         return True
@@ -266,10 +279,10 @@ def attempt_login(username: str, password: str) -> bool:
             submit(page, password_field)
             deadline = time.monotonic() + 75
             while time.monotonic() < deadline:
-                if page_training_verified(page):
+                if page_account_verified(page):
                     if verify_after_reload(page):
                         return save_login_screenshot(page)
-                    raise LoginError('SESSION_NOT_VERIFIED', 'My Training opened, but the reloaded page and authenticated profile/training requests could not all be verified.' + safe_diagnostics(page))
+                    raise LoginError('SESSION_NOT_VERIFIED', 'The account page opened, but its reloaded interface and protected session could not be verified.' + safe_diagnostics(page))
                 category = safe_page_category(page)
                 invalid, challenge, password_visible = authentication_signals(page)
                 if invalid:
@@ -278,10 +291,9 @@ def attempt_login(username: str, password: str) -> bool:
                     raise LoginError('HUMAN_VERIFICATION', 'TalentLMS requested an interactive verification step.')
                 if category == 'EXTERNAL_AUTH':
                     raise LoginError('EXTERNAL_AUTH_REQUIRED', 'Login redirected to a different identity provider. Cannot send saved credentials outside the configured TalentLMS domain.')
-                if category == 'OTHER_ACCOUNT_PAGE' and not password_visible:
-                    page.goto(TARGET, wait_until='domcontentloaded', timeout=45000)
-                else:
-                    page.wait_for_timeout(1000)
+                # Allow React to finish its normal Home redirect. Repeatedly
+                # navigating back to My Training prevents that page from settling.
+                page.wait_for_timeout(1000)
             fail_with_diagnostics(page)
         finally:
             context.close()
@@ -301,7 +313,7 @@ def main() -> int:
     else:
         try:
             screenshot_saved = attempt_login(username, password)
-            result.update(status='SUCCESS', reason='Logged in, reloaded My Training, and verified authenticated profile and training access.', screenshot_saved=screenshot_saved)
+            result.update(status='SUCCESS', reason='Logged in, reloaded the TalentLMS account page, and verified the authenticated profile.', screenshot_saved=screenshot_saved)
         except LoginError as error:
             result.update(status=error.code, reason=error.reason)
         except Exception:

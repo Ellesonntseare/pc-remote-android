@@ -34,7 +34,7 @@ def load_result() -> dict:
 def report_text(result: dict, run_url: str) -> str:
     status = result['status']
     headline = {
-        'SUCCESS': '✅ Success — authenticated My Training page verified',
+        'SUCCESS': '✅ Success — authenticated TalentLMS account verified',
         'NOT_SCHEDULED': '⏭️ Skipped — weekend (no login planned)',
         'NOT_STARTED': '⏳ Not started — schedule starts 19 October 2026',
         'SETUP_REQUIRED': '⚙️ Action required — add your TalentLMS login secrets',
@@ -53,7 +53,7 @@ def report_text(result: dict, run_url: str) -> str:
         f'**Checked at:** {result.get("checked_at", "Not available")}\n\n'
         f'**[Open the workflow run]({run_url})**\n\n'
         f'{screenshot}'
-        '_A verified login means the My Training page opened; it does not prove course attendance or lesson completion._\n'
+        '_A verified login means the signed-in Home or My Training page survived a reload and the profile API confirmed the session; it does not prove course attendance or lesson completion._\n'
     )
 
 

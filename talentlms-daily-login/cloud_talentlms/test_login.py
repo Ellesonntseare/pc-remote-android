@@ -3,8 +3,6 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import contextmanager
-from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -64,14 +62,33 @@ class LoginBrowserTests(unittest.TestCase):
 
     def test_localized_heading_and_empty_training_verify_after_reload(self):
         self.open_training()
-        self.assertTrue(login.page_training_verified(self.page))
+        self.assertTrue(login.page_account_verified(self.page))
         self.assertTrue(login.verify_after_reload(self.page))
+
+    def test_training_redirect_to_home_is_a_verified_login(self):
+        self.context.route('**/plus/my/training', lambda route: route.fulfill(
+            status=302, headers={'Location': 'https://' + login.HOST + '/plus/dashboard'}))
+        # Home replaces My Training for this account; separate training access
+        # must not be confused with whether the user is signed in.
+        self.training_status = 403
+        self.open_training()
+        self.assertTrue(self.page.url.endswith('/plus/dashboard'))
+        self.assertTrue(login.verify_after_reload(self.page))
+
+    def test_home_with_expired_session_is_rejected(self):
+        self.profile_status = 401
+        self.page.goto('https://' + login.HOST + '/plus/dashboard')
+        self.assertFalse(login.verify_after_reload(self.page))
+
+    def test_other_account_routes_are_not_accepted(self):
+        self.page.goto('https://' + login.HOST + '/plus/my/profile')
+        self.assertFalse(login.page_account_verified(self.page))
 
     def test_matching_url_and_course_words_do_not_prove_login(self):
         self.menu = False
         self.open_training()
         self.page.locator('h1').evaluate("x => x.textContent = 'My Training Courses'")
-        self.assertFalse(login.page_training_verified(self.page))
+        self.assertFalse(login.page_account_verified(self.page))
 
     def test_account_menu_without_token_does_not_prove_login(self):
         self.token = False
@@ -103,7 +120,7 @@ class LoginBrowserTests(unittest.TestCase):
     def test_password_prompt_is_not_a_verified_session(self):
         self.open_training()
         self.page.locator('#app').evaluate("x => x.insertAdjacentHTML('beforeend', '<input type=password>')")
-        self.assertFalse(login.page_training_verified(self.page))
+        self.assertFalse(login.page_account_verified(self.page))
 
     def test_diagnostics_expose_only_booleans(self):
         self.open_training()
